@@ -8,8 +8,10 @@
 
 ## دانلود
 
-آخرین نسخه برنامه را از این صفحه دریافت کنید:  
-[دانلود Segah](https://github.com/ayub-kokabi/segah/releases/latest)
+آخرین نسخه برنامه را می‌توانید از این صفحه دریافت کنید:  
+[دانلود سه‌گاه](https://github.com/ayub-kokabi/segah/releases/latest)  
+
+در صورت تمایل می‌توانید برنامه را خودتان کامپایل کنید.
 
 ## کامپایل برنامه
 
@@ -22,5 +24,6 @@
 
 
 ```powershell
-xmake # build\windows\x64\release
+xmake
+# build\windows\x64\release
 ```
