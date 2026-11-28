@@ -1,4 +1,5 @@
 #include "tooltip_window.hpp"
+#include "../safe_url.hpp"
 
 #include <shellapi.h>
 #include <windowsx.h>
@@ -704,7 +705,7 @@ void TooltipWindow::HandleClick(POINT screenPoint) {
     }
     const LinkHit& link = links_[static_cast<size_t>(hit)];
     const std::wstring url = link.url.empty() ? GoogleSearchUrl(link.text) : link.url;
-    if (!url.empty()) {
+    if (SafeWebUrl(url)) {
         ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
 }

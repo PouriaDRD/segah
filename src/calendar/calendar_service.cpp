@@ -1,4 +1,5 @@
 #include "calendar_service.hpp"
+#include "../safe_url.hpp"
 #include <windows.h>
 
 #include <winhttp.h>
@@ -57,6 +58,9 @@ bool DecodeUtf8(std::string_view text, size_t& index, uint32_t& codePoint) {
         }
         value = (value << 6U) | (next & 0x3FU);
     }
+    const uint32_t minimum = extra == 1 ? 0x80U : (extra == 2 ? 0x800U : 0x10000U);
+    if (value < minimum || value > 0x10FFFFU ||
+        (value >= 0xD800U && value <= 0xDFFFU)) return false;
     index += static_cast<size_t>(extra) + 1;
     codePoint = value;
     return true;
@@ -205,6 +209,10 @@ wstring DecodeEntities(std::wstring_view text) {
                     } else {
                         ok = false;
                     }
+                    if (!ok || hex > (0x10FFFF - digitValue) / 16) {
+                        ok = false;
+                        break;
+                    }
                     hex = (hex * 16) + digitValue;
                 }
                 if (ok) {
@@ -216,13 +224,17 @@ wstring DecodeEntities(std::wstring_view text) {
                 for (size_t i = 1; i < entity.size() && ok; ++i) {
                     int digitValue = 0;
                     ok = DigitValue(entity[i], digitValue);
+                    if (!ok || decimal > (0x10FFFF - digitValue) / 10) {
+                        ok = false;
+                        break;
+                    }
                     decimal = (decimal * 10) + digitValue;
                 }
                 if (ok) {
                     value = decimal;
                 }
             }
-            if (value > 0 && value <= 0x10FFFF) {
+            if (value > 0 && value <= 0x10FFFF && !(value >= 0xD800 && value <= 0xDFFF)) {
                 AppendCodePoint(out, static_cast<uint32_t>(value));
                 index = end;
                 continue;
@@ -556,7 +568,6 @@ wstring MonthNameFromLine(const wstring& line) {
     return name;
 }
 
-constexpr wchar_t kSiteBase[] = L"https://www.time.ir";
 
 // time.ir writes the event's own date in a trailing <span>[ ... ]</span> that
 // sits right after the title, so the text reads
@@ -602,16 +613,7 @@ wstring HrefOf(const wstring& tag) {
         return {};
     }
     wstring path = DecodeEntities(tag.substr(href + 6, end - href - 6));
-    if (path.empty()) {
-        return {};
-    }
-    if (path.size() >= 8 && path.compare(0, 8, L"https://") == 0) {
-        return path;
-    }
-    if (path.size() >= 7 && path.compare(0, 7, L"http://") == 0) {
-        return path;
-    }
-    return wstring(kSiteBase) + path;
+    return CalendarUrl(path);
 }
 
 // ./div[1]/text()[1]: the first text node of the item's first div. Stopping at
@@ -687,8 +689,10 @@ void ParseOccasions(const wstring& html, std::vector<Occasion>& occasions) {
                 occasion.url = HrefOf(html.substr(position, tag.tagEnd - position + 1));
             }
             occasion.text = TitleOf(html, tag.tagEnd + 1, elementEnd);
+            if (occasion.text.size() > 512) occasion.text.resize(512);
             if (!occasion.text.empty()) {
                 occasions.push_back(std::move(occasion));
+                if (occasions.size() >= 64) break;
             }
         }
         position = elementEnd;
@@ -739,6 +743,7 @@ bool ParseTodayPage(const wstring& html, const Date& requested, CalendarSnapshot
     if (snapshot.jalali.year == 0) {
         snapshot.jalali = requested;
     }
+    if (snapshot.jalaliMonthName.size() > 64 || snapshot.hijriMonthName.size() > 64) return false;
     if (snapshot.gregorian.year == 0) {
         return false;
     }
@@ -783,6 +788,10 @@ bool HttpGetToday(std::string& body) {
         return false;
     }
 
+    DWORD disabled = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES |
+                     WINHTTP_DISABLE_AUTHENTICATION;
+    if (!WinHttpSetOption(request.get(), WINHTTP_OPTION_DISABLE_FEATURE,
+                          &disabled, sizeof(disabled))) return false;
     const wchar_t headers[] =
         L"Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n"
         L"Accept-Encoding: identity\r\n"
@@ -805,9 +814,8 @@ bool HttpGetToday(std::string& body) {
     body.clear();
     for (;;) {
         DWORD available = 0;
-        if ((WinHttpQueryDataAvailable(request.get(), &available) == 0) || available == 0) {
-            break;
-        }
+        if (!WinHttpQueryDataAvailable(request.get(), &available)) return false;
+        if (available == 0) break;
         if (body.size() + available > 4ULL * 1024 * 1024) {
             return false;
         }
@@ -1324,6 +1332,7 @@ bool DecodeSnapshotJson(const JsonValue& root, CalendarSnapshot& out) {
         !hijri->AsDate(snapshot.hijri) || !PlausibleDate(snapshot.gregorian)) {
         return false;
     }
+    if (jalaliMonthName->string.size() > 64 || hijriMonthName->string.size() > 64) return false;
     snapshot.jalaliMonthName = jalaliMonthName->string;
     snapshot.hijriMonthName = hijriMonthName->string;
     snapshot.holiday = holiday->boolean;
@@ -1334,7 +1343,8 @@ bool DecodeSnapshotJson(const JsonValue& root, CalendarSnapshot& out) {
             url->kind != JsonValue::Kind::String) {
             return false;
         }
-        snapshot.occasions.push_back(Occasion{text->string, url->string});
+        if (text->string.size() > 512 || snapshot.occasions.size() >= 64) return false;
+        snapshot.occasions.push_back(Occasion{text->string, CalendarUrl(url->string)});
     }
     snapshot.valid = true;
     out = std::move(snapshot);

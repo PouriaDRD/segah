@@ -72,9 +72,7 @@ bool SetStartupEntry(bool enabled) {
     return status == ERROR_SUCCESS;
 }
 
-// Running at logon is on unless the user turns it off, so a fresh copy starts
-// itself with Windows. The choice is remembered separately from the Run entry,
-// otherwise an unchecked menu item would silently come back on the next launch.
+// Startup is opt-in. Remember the user preference separately from the Run entry.
 constexpr wchar_t kSettingsKeyPath[] = L"Software\\AyubSoftware\\Segah";
 constexpr wchar_t kStartAtLogonValue[] = L"StartAtLogon";
 
@@ -82,7 +80,7 @@ bool StartAtLogonPreferred() {
     HKEY key = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kSettingsKeyPath, 0, KEY_QUERY_VALUE, &key) !=
         ERROR_SUCCESS) {
-        return true;
+        return false;
     }
     DWORD value = 0;
     DWORD bytes = sizeof(value);
@@ -91,7 +89,7 @@ bool StartAtLogonPreferred() {
                                          reinterpret_cast<BYTE*>(&value), &bytes);
     RegCloseKey(key);
     if (status != ERROR_SUCCESS || type != REG_DWORD || bytes != sizeof(value)) {
-        return true;
+        return false;
     }
     return value != 0;
 }
@@ -157,60 +155,7 @@ bool IsNativeTooltipClass(const wchar_t* className) {
                        [&](const wchar_t* candidate) { return wcscmp(className, candidate) == 0; });
 }
 
-struct TooltipEnumContext {
-    RECT zone{};
-    RECT clock{};
-};
-
-BOOL CALLBACK HideNativeTooltipProc(HWND window, LPARAM lParam) {
-    auto const* context = reinterpret_cast<TooltipEnumContext*>(lParam);
-    if (context == nullptr || (IsWindowVisible(window) == 0)) {
-        return TRUE;
-    }
-    DWORD processId = 0;
-    GetWindowThreadProcessId(window, &processId);
-    if (processId == GetCurrentProcessId()) {
-        return TRUE;
-    }
-    wchar_t className[64]{};
-    if (GetClassNameW(window, className, static_cast<int>(std::size(className))) == 0) {
-        return TRUE;
-    }
-    if (!IsNativeTooltipClass(className)) {
-        return TRUE;
-    }
-    RECT rect{};
-    if (GetWindowRect(window, &rect) == 0) {
-        return TRUE;
-    }
-    const int width = rect.right - rect.left;
-    const int height = rect.bottom - rect.top;
-    if (width <= 0 || height <= 0 || width > 480 || height > 200) {
-        return TRUE;
-    }
-    // Never hide a window that substantially covers the clock button itself;
-    // that window is the clock host, not its transient tooltip.
-    RECT overlap{};
-    if (IntersectRect(&overlap, &rect, &context->clock) != 0) {
-        const long long overlapArea =
-            static_cast<long long>(overlap.right - overlap.left) * (overlap.bottom - overlap.top);
-        const long long clockArea =
-            static_cast<long long>(context->clock.right - context->clock.left) *
-            (context->clock.bottom - context->clock.top);
-        if (clockArea > 0 && overlapArea * 4 >= clockArea) {
-            return TRUE;
-        }
-    }
-    RECT intersection{};
-    if (IntersectRect(&intersection, &rect, &context->zone) != 0) {
-        ShowWindow(window, SW_HIDE);
-    }
-    return TRUE;
-}
-
 }  // namespace
-
-ClockApp* ClockApp::mouseHookOwner_ = nullptr;
 
 ClockApp::ClockApp(HINSTANCE instance) : instance_(instance) {}
 
@@ -247,8 +192,7 @@ bool ClockApp::Initialize() {
         return false;
     }
 
-    // The tray toggle starts out checked, so a fresh copy registers itself for
-    // logon; an earlier "off" choice is respected and never re-enabled here.
+    // Only register for logon when previously enabled by the user.
     if (StartAtLogonPreferred()) {
         SetStartupEntry(true);
     }
@@ -257,12 +201,6 @@ bool ClockApp::Initialize() {
     calendar_.Start();
     calendar_.RequestToday();
     AddTrayIcon();
-
-    // Every click is checked at once against the cards, so a click on any other
-    // window closes them immediately instead of waiting for the pointer to
-    // wander away on its own. A failure here only loses that shortcut.
-    mouseHookOwner_ = this;
-    mouseHook_ = SetWindowsHookExW(WH_MOUSE_LL, MouseHookProc, instance_, 0);
 
     pollTimerId_ = SetTimer(window_, kPollTimerId, kPollIntervalMs, nullptr);
     return pollTimerId_ != 0;
@@ -306,14 +244,6 @@ void ClockApp::Shutdown() {
         return;
     }
     shuttingDown_ = true;
-
-    if (mouseHook_ != nullptr) {
-        UnhookWindowsHookEx(mouseHook_);
-        mouseHook_ = nullptr;
-    }
-    if (mouseHookOwner_ == this) {
-        mouseHookOwner_ = nullptr;
-    }
 
     if (pollTimerId_ != 0 && window_ != nullptr) {
         KillTimer(window_, kPollTimerId);
@@ -431,6 +361,11 @@ void ClockApp::OnPoll() {
 
     POINT cursor{};
     const bool haveCursor = GetCursorPos(&cursor) != FALSE;
+    if (haveCursor && (tooltip_.IsVisible() || revealOnStart_) &&
+        ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) ||
+         (GetAsyncKeyState(VK_MBUTTON) & 0x8000))) {
+        DismissForOutsideClick(cursor);
+    }
 
     // The active placement is the taskbar whose clock sits under the cursor.
     // While the pointer is elsewhere (on the popover, say) the previous one is
@@ -549,7 +484,6 @@ void ClockApp::OnPoll() {
         }
     }
 
-    SuppressNativeClockTooltip(placement_);
     if (!TaskbarIsUnderClock(placement_)) {
         ResetHover();
         return;
@@ -616,35 +550,11 @@ void ClockApp::RefreshPopoverContent(const CalendarSnapshot& snapshot) {
     contentDayValid_ = true;
 }
 
-void ClockApp::SuppressNativeClockTooltip(const ClockPlacement& placement) {
-    TooltipEnumContext context;
-    context.zone = placement.clock;
-    context.clock = placement.clock;
-    context.zone.left -= 24;
-    context.zone.right += 24;
-    context.zone.top -= 120;
-    context.zone.bottom += 6;
-    EnumWindows(HideNativeTooltipProc, reinterpret_cast<LPARAM>(&context));
-}
-
 void ClockApp::ResetHover() {
     hoverSinceTick_ = 0;
     hovering_ = false;
     hasShownContent_ = false;
     tooltip_.Hide();
-}
-
-LRESULT CALLBACK ClockApp::MouseHookProc(int code, WPARAM wParam, LPARAM lParam) {
-    ClockApp* const self = mouseHookOwner_;
-    if (code == HC_ACTION && self != nullptr &&
-        (wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN || wParam == WM_MBUTTONDOWN ||
-         wParam == WM_XBUTTONDOWN)) {
-        const auto* const info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
-        if (info != nullptr) {
-            self->DismissForOutsideClick(info->pt);
-        }
-    }
-    return CallNextHookEx(nullptr, code, wParam, lParam);
 }
 
 // A click outside every card closes them all at once: the popover leaves the
