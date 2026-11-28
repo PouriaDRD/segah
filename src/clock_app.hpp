@@ -35,7 +35,6 @@ public:
 
 private:
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
-    static LRESULT CALLBACK MouseHookProc(int code, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 
     bool CreateMessageWindow();
@@ -47,18 +46,11 @@ private:
     void AddTrayIcon();
     void ResetHover();
     void DismissForOutsideClick(POINT screenPoint);
-    static void SuppressNativeClockTooltip(const ClockPlacement& placement);
     void RefreshPopoverContent(const CalendarSnapshot& snapshot);
     const ClockPlacement& PreferredPlacement() const;
 
     static bool CursorOverClock(const ClockPlacement& placement, POINT cursor);
     static bool TaskbarIsUnderClock(const ClockPlacement& placement);
-
-    // The low-level mouse hook sees the click before the window underneath it,
-    // which is what lets an outside click close the cards at once. The hook
-    // procedure has no context of its own, so the owner is kept here.
-    static ClockApp* mouseHookOwner_;
-    HHOOK mouseHook_ = nullptr;
 
     HINSTANCE instance_ = nullptr;
     HWND window_ = nullptr;

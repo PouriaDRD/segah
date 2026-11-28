@@ -1,6 +1,7 @@
 #include "graphics_device.hpp"
 
 #include <cwchar>
+#include <objbase.h>
 #include <iterator>
 
 #include "resource_ids.hpp"
@@ -90,21 +91,19 @@ bool GraphicsDevice::InitText(HINSTANCE instance) {
     if (directoryLength == 0 || directoryLength >= MAX_PATH) {
         return true;
     }
-    wchar_t tempFile[MAX_PATH]{};
-    if (GetTempFileNameW(tempDirectory, L"seg", 0, tempFile) == 0) {
-        return true;
-    }
-    HANDLE file = CreateFileW(tempFile, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                              FILE_ATTRIBUTE_TEMPORARY, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        DeleteFileW(tempFile);
-        return true;
-    }
+    GUID guid{};
+    if (FAILED(CoCreateGuid(&guid))) return true;
+    wchar_t name[40]{};
+    if (!StringFromGUID2(guid, name, 40)) return true;
+    std::wstring tempFile = std::wstring(tempDirectory) + L"segah-" + name + L".ttf";
+    HANDLE file = CreateFileW(tempFile.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                              FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return true;
     DWORD written = 0;
     const BOOL writeOk = WriteFile(file, data, size, &written, nullptr);
     CloseHandle(file);
     if ((writeOk == 0) || written != size) {
-        DeleteFileW(tempFile);
+        DeleteFileW(tempFile.c_str());
         return true;
     }
     tempFontPath_ = tempFile;
